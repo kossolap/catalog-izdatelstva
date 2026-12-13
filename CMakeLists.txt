@@ -1,0 +1,14 @@
+cmake_minimum_required(VERSION 3.16)
+project(Publisher LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
+add_library(publisher_catalog STATIC catalog.cpp record.cpp)
+add_executable(publisher-qt gui_main.cpp mainwindow.cpp auth.cpp pricing.cpp budget.cpp)
+target_link_libraries(publisher-qt PRIVATE publisher_catalog Qt6::Widgets Qt6::Network)
+
+add_executable(publisher-console main.cpp menu.cpp)
+target_link_libraries(publisher-console PRIVATE publisher_catalog)
+
