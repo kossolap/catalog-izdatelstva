@@ -6,6 +6,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -33,6 +34,7 @@ namespace
 {
     constexpr auto maxInt = std::numeric_limits<int>::max();
     constexpr auto fileFilter = "Бинарный каталог (*.bin);;Все файлы (*)";
+    constexpr auto csvFilter = "Таблица CSV (*.csv)";
 
     class AlphabeticItem : public QTableWidgetItem
     {
@@ -130,6 +132,7 @@ namespace
 }
 
 MainWindow::MainWindow()
+    : workspace(QDir::current().canonicalPath())
 {
     setWindowTitle("Каталог издательства");
     resize(940, 570);
@@ -138,6 +141,8 @@ MainWindow::MainWindow()
     setCentralWidget(central);
     currentFile = new QLabel;
     currentFile->setTextFormat(Qt::PlainText);
+    currentFile->setText("Каталог не открыт.");
+    currentFile->setToolTip(("Рабочая папка: " + workspace).toHtmlEscaped());
     currentFile->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(currentFile);
 
@@ -181,6 +186,7 @@ MainWindow::MainWindow()
     action("Сохранить список по бюджету…", [this] { saveBudget(); });
     action("Сделать резервную копию…", [this] { backup(); });
     action("Показать весь каталог", [this] {
+        const QSignalBlocker block(filter);
         filter->clear();
         refresh();
     });
@@ -211,43 +217,66 @@ void MainWindow::updateActions()
     catalogMenu->setEnabled(active);
 }
 
-QString MainWindow::newPath(const QString& title)
+QString MainWindow::checkedPath(const QString& path, bool creating) const
 {
-    QFileDialog dialog(this, title);
+    const QFileInfo info(path);
+    QString resolved;
+    if (creating)
+    {
+        const auto parent = info.dir().canonicalPath();
+        if (!parent.isEmpty() && !info.fileName().isEmpty())
+            resolved = QDir(parent).filePath(info.fileName());
+    }
+    else if (info.isFile())
+    {
+        resolved = info.canonicalFilePath();
+    }
+
+    if (resolved.isEmpty())
+        throw std::runtime_error("Выберите файл в существующей папке.");
+    const auto relative = QDir(workspace).relativeFilePath(resolved);
+    if (!QDir::isRelativePath(relative) || relative == ".." ||
+        relative.startsWith("../") || relative == ".")
+        throw std::runtime_error("Выберите файл внутри рабочей папки программы.");
+    return resolved;
+}
+
+QString MainWindow::newPath(const QString& title, const QString& filter,
+                            const QString& extension)
+{
+    QFileDialog dialog(this, title, workspace, filter);
     dialog.setAcceptMode(QFileDialog::AcceptSave);
-    dialog.setNameFilter(fileFilter);
-    dialog.setDefaultSuffix("bin");
+    dialog.setDefaultSuffix(extension);
     dialog.setOption(QFileDialog::DontConfirmOverwrite);
     if (dialog.exec() != QDialog::Accepted)
         return {};
-    return dialog.selectedFiles().first();
+    return checkedPath(dialog.selectedFiles().first(), true);
 }
 
 void MainWindow::fileDialog(bool create, bool budget)
 {
-    const auto path = create ? newPath("Создать каталог") : QFileDialog::getOpenFileName(
-        this, budget ? "Открыть список по бюджету" : "Открыть каталог", {}, fileFilter);
-    if (path.isEmpty())
+    const auto chosen = create ? newPath("Создать каталог", fileFilter, "bin") :
+        QFileDialog::getOpenFileName(this,
+            budget ? "Открыть список по бюджету" : "Открыть каталог", workspace, fileFilter);
+    if (chosen.isEmpty())
         return;
     if (budget)
     {
-        openBudget(path);
+        openBudget(checkedPath(chosen, false));
         return;
     }
     if (create)
-        createCatalog(path.toStdString());
-    openCatalog(path);
+        createCatalog(chosen.toStdString());
+    openCatalog(chosen);
 }
 
 void MainWindow::openCatalog(const QString& path)
 {
-    const QFileInfo info(path);
-    if (!info.isFile() || info.canonicalFilePath().isEmpty())
-        throw std::runtime_error("Выберите обычный файл каталога.");
-    const auto resolved = info.canonicalFilePath();
+    const auto resolved = checkedPath(path, false);
     checkCatalog(resolved.toStdString());
     catalog = resolved.toStdString();
     currentFile->setText("Открыт файл: " + resolved);
+    const QSignalBlocker block(filter);
     filter->clear();
     updateActions();
     refresh();
@@ -264,6 +293,8 @@ void MainWindow::showBook(const BookRecord& book)
     {
         auto* item = column == 1 || column == 2 ? new AlphabeticItem : new QTableWidgetItem;
         item->setData(Qt::DisplayRole, values[column]);
+        if (column == 1 || column == 2)
+            item->setToolTip(values[column].toString().toHtmlEscaped());
         table->setItem(row, column, item);
     }
 }
@@ -290,7 +321,12 @@ void MainWindow::refresh()
         throw;
     }
     table->setSortingEnabled(true);
-    statusBar()->showMessage(QString("Показано изданий: %1").arg(table->rowCount()));
+    if (table->rowCount() == 0)
+        statusBar()->showMessage(query.isEmpty() ?
+            "Каталог пуст. Нажмите «Добавить…», чтобы внести первое издание." :
+            "Издания по этому фильтру не найдены.");
+    else
+        statusBar()->showMessage(QString("Показано изданий: %1").arg(table->rowCount()));
 }
 
 int MainWindow::askCode(const QString& title) const
@@ -391,7 +427,7 @@ void MainWindow::saveBudget()
     std::int64_t limit;
     if (!askRates(this, "Список по бюджету", rates, &limit))
         return;
-    const auto path = newPath("Сохранить список по бюджету");
+    const auto path = newPath("Сохранить список по бюджету", fileFilter, "bin");
     if (path.isEmpty())
         return;
     const int count = saveBudgetList(catalog, path.toStdString(), rates, limit);
@@ -400,7 +436,7 @@ void MainWindow::saveBudget()
 
 void MainWindow::backup()
 {
-    const auto path = newPath("Сделать резервную копию");
+    const auto path = newPath("Сделать резервную копию", fileFilter, "bin");
     if (!path.isEmpty())
     {
         backupCatalog(catalog, path.toStdString());
@@ -432,8 +468,24 @@ void MainWindow::openBudget(const QString& path)
         for (int column = 0; column < list->columnCount(); ++column)
             list->setItem(row, column, new QTableWidgetItem(values[column]));
     });
-    auto* close = new QPushButton("Закрыть");
+    auto* buttons = new QDialogButtonBox;
+    auto* exportButton = buttons->addButton("Экспорт в CSV…", QDialogButtonBox::ActionRole);
+    auto* close = buttons->addButton("Закрыть", QDialogButtonBox::RejectRole);
     connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
-    layout.addWidget(close);
+    connect(exportButton, &QPushButton::clicked, &dialog, [this, &dialog, path] {
+        try
+        {
+            const auto destination = newPath("Экспорт списка по бюджету", csvFilter, "csv");
+            if (destination.isEmpty())
+                return;
+            exportBudgetCsv(path.toStdString(), destination.toStdString());
+            QMessageBox::information(&dialog, "Экспорт", "Список сохранён в CSV.");
+        }
+        catch (const std::exception& error)
+        {
+            QMessageBox::critical(&dialog, "Ошибка экспорта", QString::fromUtf8(error.what()));
+        }
+    });
+    layout.addWidget(buttons);
     dialog.exec();
 }

@@ -94,26 +94,7 @@ namespace
 
 void createCatalog(const string& path)
 {
-    FILE* file = fopen(path.c_str(), "wbx");
-    if (file == nullptr)
-    {
-        if (errno == EEXIST)
-        {
-            throw runtime_error("По этому пути уже есть файл. Выберите другое имя.");
-        }
-
-        throw runtime_error("Не удалось создать файл. Проверьте путь и права доступа.");
-    }
-
-    const bool written =
-        fwrite(catalogHeader, 1, sizeof(catalogHeader), file) == sizeof(catalogHeader);
-    const bool closed = fclose(file) == 0;
-
-    if (!written || !closed)
-    {
-        remove(path.c_str());
-        throw runtime_error("Не удалось сохранить новый каталог.");
-    }
+    writeNewBinaryFile(path, {catalogHeader, sizeof(catalogHeader)}, [](ostream&) {});
 }
 
 void checkCatalog(const string& path)
@@ -242,6 +223,8 @@ namespace
             }
             else if (link(temporaryPath.c_str(), path.c_str()) != 0)
             {
+                if (errno == EEXIST)
+                    throw runtime_error("По этому пути уже есть файл. Выберите другое имя.");
                 throw runtime_error("Не удалось сохранить файл. Проверьте права и имя файла.");
             }
         }

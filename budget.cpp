@@ -94,4 +94,45 @@ void readBudgetList(const string& path, const function<void(const BookRecord&, P
     }
 }
 
+namespace
+{
+    void writeCsvText(ostream& target, string_view value)
+    {
+        target.put('"');
+        const auto start = value.find_first_not_of(" \t\r\n");
+        if (!value.empty() && (value.front() == '\t' || value.front() == '\r' ||
+            value.front() == '\n' || (start != string_view::npos &&
+            string_view("=+-@").find(value[start]) != string_view::npos)))
+            target.put('\'');
+        for (const char c : value)
+        {
+            if (c == '"')
+                target.put('"');
+            target.put(c);
+        }
+        target.put('"');
+    }
 
+    void writeCsvPrice(ostream& target, int64_t cents)
+    {
+        target << cents / 100 << ',' << cents / 10 % 10 << cents % 10;
+    }
+}
+
+void exportBudgetCsv(const string& path, const string& destination)
+{
+    writeNewBinaryFile(destination, "\xEF\xBB\xBF", [&](ostream& target) {
+        target << "Код издания;Название;Автор;Тираж;За экземпляр, руб.;За тираж, руб.\r\n";
+        readBudgetList(path, [&](const BookRecord& book, PrintCost cost) {
+            target << book.code << ';';
+            writeCsvText(target, book.title);
+            target.put(';');
+            writeCsvText(target, book.author);
+            target << ';' << book.printRun << ';';
+            writeCsvPrice(target, cost.copy);
+            target.put(';');
+            writeCsvPrice(target, cost.run);
+            target << "\r\n";
+        });
+    });
+}

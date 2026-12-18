@@ -9,6 +9,9 @@ add_library(publisher_catalog STATIC catalog.cpp record.cpp)
 add_executable(publisher-qt gui_main.cpp mainwindow.cpp auth.cpp pricing.cpp budget.cpp)
 target_link_libraries(publisher-qt PRIVATE publisher_catalog Qt6::Widgets Qt6::Network)
 
-add_executable(publisher-console main.cpp menu.cpp)
-target_link_libraries(publisher-console PRIVATE publisher_catalog)
+option(PUBLISHER_BUILD_LEGACY_CONSOLE "Build the legacy console target" OFF)
+if(PUBLISHER_BUILD_LEGACY_CONSOLE)
+    add_executable(publisher-console main.cpp menu.cpp)
+    target_link_libraries(publisher-console PRIVATE publisher_catalog)
+endif()
 

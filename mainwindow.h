@@ -31,8 +31,11 @@ private:
 
     int askCode(const QString& title) const;
     BookRecord requireBook(int code) const;
-    QString newPath(const QString& title);
+    QString newPath(const QString& title, const QString& filter,
+                    const QString& extension);
+    QString checkedPath(const QString& path, bool creating) const;
 
+    const QString workspace;
     std::string catalog;
     QTableWidget* table;
     QLabel* currentFile;
