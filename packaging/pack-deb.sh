@@ -13,18 +13,19 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' 0
 chmod 755 "$stage"
 install -Dm755 "$binary" "$stage/usr/lib/catalog-izdatelstva/publisher-qt"
+install -Dm755 "$(dirname "$0")/setup-postgres.sh" "$stage/usr/share/catalog-izdatelstva/setup-postgres.sh"
 install -d "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applications"
 
 cat > "$stage/DEBIAN/control" <<EOF
 Package: catalog-izdatelstva
-Version: 1.1.0
+Version: 1.2.0
 Section: office
 Priority: optional
 Architecture: $architecture
 Maintainer: Catalog Publisher <269203251+kossolap@users.noreply.github.com>
-Depends: libc6 (>= 2.38), libstdc++6 (>= 13), libqt6widgets6t64, libqt6network6t64, qt6-qpa-plugins, qt6-translations-l10n
+Depends: libc6 (>= 2.38), libstdc++6 (>= 13), libqt6widgets6t64, libqt6network6t64, libqt6sql6-psql, postgresql, qt6-qpa-plugins, qt6-translations-l10n
 Description: Publishing catalog and print cost calculator
- Desktop application for maintaining a local publishing catalog,
+ Desktop application for maintaining a publishing catalog in PostgreSQL,
  calculating print costs and exporting budget lists.
 EOF
 

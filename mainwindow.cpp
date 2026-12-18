@@ -12,6 +12,7 @@
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -33,6 +34,7 @@
 namespace
 {
     constexpr auto maxInt = std::numeric_limits<int>::max();
+    constexpr int pageSize = 100;
     constexpr auto fileFilter = "Бинарный каталог (*.bin);;Все файлы (*)";
     constexpr auto csvFilter = "Таблица CSV (*.csv)";
 
@@ -162,13 +164,17 @@ MainWindow::MainWindow()
             QMessageBox::critical(this, "Ошибка", QString::fromUtf8(error.what()));
         }
     };
-    auto fileAction = [&](const QString& label, std::function<void()> operation) {
-        connect(files->addAction(label), &QAction::triggered, this, [run, operation] { run(operation); });
+    auto fileAction = [&](QMenu* menu, const QString& label, std::function<void()> operation) {
+        connect(menu->addAction(label), &QAction::triggered, this, [run, operation] { run(operation); });
     };
-    fileAction("Создать каталог…", [this] { fileDialog(true); });
-    fileAction("Открыть каталог…", [this] { fileDialog(false); });
-    fileAction("Открыть список по бюджету…", [this] { fileDialog(false, true); });
-    fileAction("Выход", [this] { close(); });
+    fileAction(files, "Создать каталог в PostgreSQL…", [this] { createDatabaseCatalog(); });
+    fileAction(files, "Открыть каталог из PostgreSQL…", [this] { openDatabaseCatalog(); });
+    fileAction(files, "Импортировать каталог в PostgreSQL…", [this] { importDatabaseCatalog(); });
+    auto* binaryFiles = files->addMenu("Бинарные каталоги");
+    fileAction(binaryFiles, "Создать каталог…", [this] { fileDialog(true); });
+    fileAction(binaryFiles, "Открыть каталог…", [this] { fileDialog(false); });
+    fileAction(files, "Открыть список по бюджету…", [this] { fileDialog(false, true); });
+    fileAction(files, "Выход", [this] { close(); });
 
     int position = 0;
     auto action = [&](const QString& label, std::function<void()> operation) {
@@ -188,13 +194,17 @@ MainWindow::MainWindow()
     action("Показать весь каталог", [this] {
         const QSignalBlocker block(filter);
         filter->clear();
+        pageOffset = 0;
         refresh();
     });
 
     filter = new QLineEdit;
     filter->setPlaceholderText("Фильтр по названию или автору");
     layout->addWidget(filter);
-    connect(filter, &QLineEdit::textChanged, this, [run, this] { run([this] { refresh(); }); });
+    connect(filter, &QLineEdit::textChanged, this, [run, this] {
+        pageOffset = 0;
+        run([this] { refresh(); });
+    });
     table = new QTableWidget(0, 6);
     table->setHorizontalHeaderLabels({"Код", "Название", "Автор", "Ч/б страниц", "Цветных страниц", "Тираж"});
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -205,13 +215,41 @@ MainWindow::MainWindow()
     table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     table->horizontalHeader()->setSortIndicator(0, Qt::AscendingOrder);
     table->setSortingEnabled(true);
+    connect(table->horizontalHeader(), &QHeaderView::sectionClicked, this, [run, this](int column) {
+        if (!databaseCatalog)
+            return;
+        sortOrder = column == sortColumn && sortOrder == Qt::AscendingOrder
+            ? Qt::DescendingOrder : Qt::AscendingOrder;
+        sortColumn = column;
+        pageOffset = 0;
+        run([this] { refresh(); });
+    });
     layout->addWidget(table);
+
+    pager = new QWidget;
+    auto* navigation = new QHBoxLayout(pager);
+    navigation->setContentsMargins(0, 0, 0, 0);
+    previousPage = new QPushButton("Предыдущая страница");
+    nextPage = new QPushButton("Следующая страница");
+    navigation->addWidget(previousPage);
+    navigation->addWidget(nextPage);
+    navigation->addStretch();
+    connect(previousPage, &QPushButton::clicked, this, [run, this] {
+        pageOffset -= pageSize;
+        run([this] { refresh(); });
+    });
+    connect(nextPage, &QPushButton::clicked, this, [run, this] {
+        pageOffset += pageSize;
+        run([this] { refresh(); });
+    });
+    layout->addWidget(pager);
+    pager->hide();
     updateActions();
 }
 
 void MainWindow::updateActions()
 {
-    const bool active = !catalog.empty();
+    const bool active = databaseCatalog || !catalog.empty();
     tools->setEnabled(active);
     filter->setEnabled(active);
     catalogMenu->setEnabled(active);
@@ -275,11 +313,71 @@ void MainWindow::openCatalog(const QString& path)
     const auto resolved = checkedPath(path, false);
     checkCatalog(resolved.toStdString());
     catalog = resolved.toStdString();
+    databaseCatalog = 0;
     currentFile->setText("Открыт файл: " + resolved);
     const QSignalBlocker block(filter);
     filter->clear();
     updateActions();
     refresh();
+}
+
+QString MainWindow::askCatalogName(const QString& title, const QString& initial)
+{
+    bool ok = false;
+    const auto name = QInputDialog::getText(this, title, "Название каталога",
+                                            QLineEdit::Normal, initial, &ok).trimmed();
+    if (ok && name.isEmpty())
+        throw std::runtime_error("Введите название каталога.");
+    return ok ? name : QString();
+}
+
+void MainWindow::selectDatabaseCatalog(int id, const QString& name)
+{
+    databaseCatalog = id;
+    catalog.clear();
+    pageOffset = 0;
+    sortColumn = 0;
+    sortOrder = Qt::AscendingOrder;
+    currentFile->setText("Каталог PostgreSQL: " + name);
+    const QSignalBlocker block(filter);
+    filter->clear();
+    updateActions();
+    refresh();
+}
+
+void MainWindow::createDatabaseCatalog()
+{
+    const auto name = askCatalogName("Создать каталог в PostgreSQL");
+    if (!name.isEmpty())
+        selectDatabaseCatalog(database.create(name), name);
+}
+
+void MainWindow::openDatabaseCatalog()
+{
+    const auto names = database.names();
+    if (names.isEmpty())
+    {
+        QMessageBox::information(this, "Открыть каталог", "В PostgreSQL пока нет каталогов.");
+        return;
+    }
+    bool ok = false;
+    const auto name = QInputDialog::getItem(this, "Открыть каталог из PostgreSQL",
+                                            "Каталог", names, 0, false, &ok);
+    if (ok)
+        selectDatabaseCatalog(database.open(name), name);
+}
+
+void MainWindow::importDatabaseCatalog()
+{
+    const auto chosen = QFileDialog::getOpenFileName(this, "Импортировать бинарный каталог",
+                                                     workspace, fileFilter);
+    if (chosen.isEmpty())
+        return;
+    const auto path = checkedPath(chosen, false);
+    const auto name = askCatalogName("Импортировать каталог в PostgreSQL",
+                                     QFileInfo(path).completeBaseName());
+    if (!name.isEmpty())
+        selectDatabaseCatalog(database.importFile(name, path.toStdString()), name);
 }
 
 void MainWindow::showBook(const BookRecord& book)
@@ -301,32 +399,69 @@ void MainWindow::showBook(const BookRecord& book)
 
 void MainWindow::refresh()
 {
-    if (catalog.empty())
+    if (!databaseCatalog && catalog.empty())
         return;
-    checkCatalog(catalog);
     table->setSortingEnabled(false);
     table->setRowCount(0);
     const auto query = filter->text().trimmed();
+    bool hasNext = false;
     try
     {
-        visitCatalog(catalog, [&](const BookRecord& book) {
-            if (query.isEmpty() || QString::fromStdString(book.title).contains(query, Qt::CaseInsensitive) ||
-                QString::fromStdString(book.author).contains(query, Qt::CaseInsensitive))
-                showBook(book);
-        });
+        if (databaseCatalog)
+        {
+            const auto renderPage = [&] {
+                return database.visitPage(databaseCatalog, query, sortColumn, sortOrder, pageOffset,
+                                          pageSize, [this](const BookRecord& book) { showBook(book); });
+            };
+            hasNext = renderPage();
+            if (pageOffset && table->rowCount() == 0)
+            {
+                pageOffset = 0;
+                hasNext = renderPage();
+            }
+        }
+        else
+        {
+            visitCatalog(catalog, [&](const BookRecord& book) {
+                if (query.isEmpty() || QString::fromStdString(book.title).contains(query, Qt::CaseInsensitive) ||
+                    QString::fromStdString(book.author).contains(query, Qt::CaseInsensitive))
+                    showBook(book);
+            });
+        }
     }
     catch (...)
     {
-        table->setSortingEnabled(true);
+        table->setSortingEnabled(!databaseCatalog);
+        pager->hide();
         throw;
     }
-    table->setSortingEnabled(true);
+    table->setSortingEnabled(!databaseCatalog);
+    if (databaseCatalog)
+    {
+        auto* header = table->horizontalHeader();
+        header->setSortIndicator(sortColumn, sortOrder);
+        header->setSortIndicatorShown(true);
+    }
+    pager->setVisible(databaseCatalog && (pageOffset || hasNext));
+    previousPage->setEnabled(pageOffset > 0);
+    nextPage->setEnabled(hasNext);
     if (table->rowCount() == 0)
         statusBar()->showMessage(query.isEmpty() ?
             "Каталог пуст. Нажмите «Добавить…», чтобы внести первое издание." :
             "Издания по этому фильтру не найдены.");
+    else if (databaseCatalog && (pageOffset || hasNext))
+        statusBar()->showMessage(QString("Показаны издания с %1 по %2")
+                                 .arg(pageOffset + 1).arg(pageOffset + table->rowCount()));
     else
         statusBar()->showMessage(QString("Показано изданий: %1").arg(table->rowCount()));
+}
+
+void MainWindow::visitCurrentCatalog(const BookVisitor& visit)
+{
+    if (databaseCatalog)
+        database.visit(databaseCatalog, visit);
+    else
+        visitCatalog(catalog, visit);
 }
 
 int MainWindow::askCode(const QString& title) const
@@ -339,9 +474,10 @@ int MainWindow::askCode(const QString& title) const
     return ok ? code : 0;
 }
 
-BookRecord MainWindow::requireBook(int code) const
+BookRecord MainWindow::requireBook(int code)
 {
-    const auto book = findCatalogRecord(catalog, code);
+    const auto book = databaseCatalog ? database.find(databaseCatalog, code)
+                                      : findCatalogRecord(catalog, code);
     if (!book)
         throw std::runtime_error("Издание с таким кодом не найдено.");
     return *book;
@@ -352,7 +488,10 @@ void MainWindow::addBook()
     const auto book = editRecord(this, "Добавить издание", {1, {}, {}, 1, 0, 1});
     if (book)
     {
-        addCatalogRecord(catalog, *book);
+        if (databaseCatalog)
+            database.add(databaseCatalog, *book);
+        else
+            addCatalogRecord(catalog, *book);
         refresh();
     }
 }
@@ -365,7 +504,10 @@ void MainWindow::editBook()
     const auto book = editRecord(this, "Изменить издание", requireBook(code));
     if (book)
     {
-        updateCatalogRecord(catalog, code, *book);
+        if (databaseCatalog)
+            database.update(databaseCatalog, code, *book);
+        else
+            updateCatalogRecord(catalog, code, *book);
         refresh();
     }
 }
@@ -385,7 +527,10 @@ void MainWindow::deleteBook()
     confirm.setDefaultButton(QMessageBox::No);
     if (confirm.exec() == QMessageBox::Yes)
     {
-        deleteCatalogRecord(catalog, code);
+        if (databaseCatalog)
+            database.remove(databaseCatalog, code);
+        else
+            deleteCatalogRecord(catalog, code);
         refresh();
     }
 }
@@ -403,7 +548,8 @@ void MainWindow::findBook()
     table->setSortingEnabled(false);
     table->setRowCount(0);
     showBook(book);
-    table->setSortingEnabled(true);
+    table->setSortingEnabled(!databaseCatalog);
+    pager->hide();
     table->selectRow(0);
     statusBar()->showMessage(QString("Найдено издание с кодом %1").arg(code));
 }
@@ -430,7 +576,8 @@ void MainWindow::saveBudget()
     const auto path = newPath("Сохранить список по бюджету", fileFilter, "bin");
     if (path.isEmpty())
         return;
-    const int count = saveBudgetList(catalog, path.toStdString(), rates, limit);
+    const int count = saveBudgetList([this](const BookVisitor& visit) { visitCurrentCatalog(visit); },
+                                     path.toStdString(), rates, limit);
     statusBar()->showMessage(QString("Список сохранён. Изданий: %1").arg(count));
 }
 
@@ -439,7 +586,10 @@ void MainWindow::backup()
     const auto path = newPath("Сделать резервную копию", fileFilter, "bin");
     if (!path.isEmpty())
     {
-        backupCatalog(catalog, path.toStdString());
+        if (databaseCatalog)
+            saveCatalogFile(path.toStdString(), [this](const BookVisitor& visit) { visitCurrentCatalog(visit); });
+        else
+            backupCatalog(catalog, path.toStdString());
         statusBar()->showMessage("Резервная копия сохранена.");
     }
 }

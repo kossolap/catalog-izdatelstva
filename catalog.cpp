@@ -97,6 +97,13 @@ void createCatalog(const string& path)
     writeNewBinaryFile(path, {catalogHeader, sizeof(catalogHeader)}, [](ostream&) {});
 }
 
+void saveCatalogFile(const string& target, const CatalogReader& read)
+{
+    writeNewBinaryFile(target, {catalogHeader, sizeof(catalogHeader)}, [&](ostream& output) {
+        read([&](const BookRecord& book) { writeRecord(output, book); });
+    });
+}
+
 void checkCatalog(const string& path)
 {
     auto file = openCatalogFile(path);

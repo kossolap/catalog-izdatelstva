@@ -54,9 +54,16 @@ int64_t readAmount(istream& source)
 int saveBudgetList(const string& catalog, const string& destination,
                    PrintRates rates, int64_t limit)
 {
+    return saveBudgetList([&](const BookVisitor& visit) { visitCatalog(catalog, visit); },
+                          destination, rates, limit);
+}
+
+int saveBudgetList(const CatalogReader& read, const string& destination,
+                   PrintRates rates, int64_t limit)
+{
     int count = 0;
     writeNewBinaryFile(destination, header, [&](ostream& target) {
-        visitCatalog(catalog, [&](const BookRecord& book) {
+        read([&](const BookRecord& book) {
             const auto copy = printingCopyCost(book, rates);
             if (copy > limit / book.printRun)
                 return;
